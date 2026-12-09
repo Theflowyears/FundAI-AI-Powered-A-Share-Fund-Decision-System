@@ -63,6 +63,20 @@
   - 财联社电报接口需动态签名、历史无法自动回溯：在浏览器手动导出的电报
     json/jsonl 可用 `python app.py cls-import --file x.json --date YYYY-MM-DD` 并入样本。
 
+## 版本更新 v1.2.2 / What's new（2026-12-09）
+
+工程健壮性与并发稳定性修复（不涉及策略参数与选基模型改动）：
+
+- **修复资产曲线回填幽灵份额与缺锁**（`fundai/engine.py`、`fundai/ledger.py`）：
+  `Engine.backfill_snapshots` 改用「现存份额 − 未来买入 + 未来卖出」重建历史持仓，消除某只基金在 `d` 日之后买入并卖出导致 `d` 日虚增持仓的漏洞；清理过期快照改走 `Ledger.delete_snapshots_before`（持有 `self.lock`）。
+- **修复动态权重评分拆解口径与格式化崩溃风险**（`fundai/engine.py`）：
+  `run_daily` 日志与 `records.calc["parts"]` 改用 `dynamic_weights` 实际生效的动态权重（与 `combine_score` 对齐），并对 `micro_sc` / `news_sc` 改用 `{:+.0f}` 避免浮点值触发 `ValueError`。
+- **Web 并发安全与手动成交校验**（`fundai/web.py`）：
+  `ApiApp` 与 `Engine` 共用同一个 `ScreeningStore` 实例；`ApiApp.cfg` 热更新加 `self._cfg_lock`；`/api/orders/confirm`、`/api/orders/skip`、`/api/config/set`、`/api/config/rollback` 纳入 `app._busy` 互斥保护；`manual_fill` 允许已踢出动态备选池的持仓基金录入卖出成交，并拦截 `<= 0` 的净值。
+- **配置写盘校验、路径防护与文件/连接清理**（`fundai/configedit.py`、`fundai/util.py`、`fundai/intraday.py`、`fundai/strategy.py`）：
+  `apply_changes` / `rollback` 校验 `write_json_atomic` 返回值并对备份名做目录穿越检查；`write_json_atomic` / `save_json` 改用 `pid + tid` 独立临时文件名；`intraday.run_midday` / `settle` 与 `Engine.close()` 显式关闭 `ScreeningStore` 连接；`strategy.plan` 冷却提示默认天数统一为 `5`。
+- **分支统合与回归锁**：清理冗余历史分支，统一主干至 `main`；新增回归用例，**342 项测试全绿**。
+
 ## 版本更新 v1.2.1 / What's new（2026-11-06）
 
 文档与产品口径修正，不涉及交易算法：

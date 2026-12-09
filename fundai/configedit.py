@@ -286,16 +286,16 @@ def rollback(backup_name=None, path=None):
     """用最近（或指定）的备份覆盖回 config.json。"""
     path = str(path or settings.CONFIG_PATH)
     bdir = backup_dir().resolve()
-    files = sorted(bdir.glob("config_*.json"))
-    if not files:
-        return {"ok": False, "errors": ["没有可用备份"]}
     if backup_name:
         if any(x in backup_name for x in ("/", "\\", "..")):
             return {"ok": False, "errors": ["非法备份文件名：{}".format(backup_name)]}
         src = (bdir / backup_name).resolve()
         if src.parent != bdir:
             return {"ok": False, "errors": ["非法备份路径：{}".format(backup_name)]}
-    else:
+    files = sorted(bdir.glob("config_*.json"))
+    if not files:
+        return {"ok": False, "errors": ["没有可用备份"]}
+    if not backup_name:
         src = files[-1]
     if not src.exists():
         return {"ok": False, "errors": ["备份不存在：{}".format(src.name)]}

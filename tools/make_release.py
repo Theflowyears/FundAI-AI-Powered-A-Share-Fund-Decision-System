@@ -37,7 +37,8 @@ sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="repla
 
 # 便携包里**不要**的东西（运行时产物 / 私密 / 体积大）
 EXCLUDE_DIRS = {".git", "__pycache__", "dist", "build", ".venv", "venv",
-                ".pytest_cache", ".idea", ".vscode"}
+                ".pytest_cache", ".idea", ".vscode",
+                "_snap_home", "_test_tmp", "fundai-github"}
 EXCLUDE_SUFFIX = {".pyc", ".pyo", ".log", ".db", ".db-wal", ".db-shm", ".zip",
                   ".whl", ".tar.gz"}
 EXCLUDE_FILES = {"config.json", "cls_history.json", "search_results.json"}
