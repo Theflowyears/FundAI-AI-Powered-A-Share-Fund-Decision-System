@@ -55,7 +55,9 @@ class ApiApp:
         self.engine = Engine(cfg, self.ledger, self.market, demo=demo)
         self.engine.ensure_account()
         self.screen = screening.ScreeningStore()
+        self.engine.screen = self.screen
         self._busy = threading.Lock()
+        self._cfg_lock = threading.Lock()
         # 服务端快照缓存：GET 只读轮询不再每次都遍历全池在线拉净值（audit P1-9）
         self._snap = {}
         self._snap_lock = threading.Lock()
@@ -75,14 +77,15 @@ class ApiApp:
         mtime 缓存，未变更时是零成本判断；演示库的内存改值不参与）。
         文件被编辑成非法 JSON 时保留旧配置继续服务，不打断运行中的流程。"""
         if not self.demo:
-            try:
-                fresh = settings.load_config()
-            except Exception:
-                return self._cfg
-            if fresh is not self._cfg:
-                self._cfg = fresh
-                self.engine.cfg = fresh
-                self.market.reload(fresh)
+            with self._cfg_lock:
+                try:
+                    fresh = settings.load_config()
+                except Exception:
+                    return self._cfg
+                if fresh is not self._cfg:
+                    self._cfg = fresh
+                    self.engine.cfg = fresh
+                    self.market.reload(fresh)
         return self._cfg
 
     def _snapshot(self, key, ttl, fn):
@@ -421,7 +424,7 @@ class ApiApp:
         if o["status"] not in ("pending", "submitted"):
             return {"ok": False, "message": "订单状态为 {}，不可执行".format(o["status"])}
         code = o["fund_code"]
-        if not self.engine.pool_item(code):
+        if o["action"] == "buy" and not self.engine.pool_item(code):
             return {"ok": False,
                     "message": "基金不在当前备选池中（池为动态，可先执行“重建备选池”再试）：{}".format(code)}
         fill_date = str(payload.get("fill_date") or util.today_str())[:10]
@@ -447,11 +450,13 @@ class ApiApp:
                                         fill_date, nav, nav_date)
                 else:
                     nav = None
-        if not nav:
-            return {"ok": False, "message": "请提供成交净值（fill_nav）或稍后再试"}
+        if not nav or float(nav) <= 0:
+            return {"ok": False, "message": "请提供有效的成交净值（fill_nav > 0）或稍后再试"}
         nav = float(nav)
         fee = float(payload.get("fill_fee") or 0)
         amount = float(payload.get("fill_amount") or o["amount"] or 0)
+        if fee < 0 or amount < 0:
+            return {"ok": False, "message": "金额与手续费不能为负数"}
         shares = payload.get("fill_shares")
         if shares is not None:
             shares = float(shares)
@@ -824,31 +829,41 @@ class Handler(BaseHTTPRequestHandler):
             finally:
                 app._busy.release()
         elif path == "/api/orders/confirm":
-            oid = body.get("id")
-            o = app.ledger.order_by_id(oid)
-            if not o or o["status"] != "pending":
-                return self._err("订单不存在或不可确认", 404)
-            submit_at = str(body.get("submit_at") or util.now_iso())
-            updated = app.ledger.confirm_order(oid, submit_at)
-            # 计算给用户的 T+1 时间线
-            V = util.nav_value_date(submit_at)
-            C = util.add_trading_days(V, 1)
-            app._invalidate()
-            return self._json({"ok": True, "order": updated,
-                               "submit_at": submit_at,
-                               "nav_value_date": V, "confirm_date": C,
-                               "message": "已确认：{} 提交 → {} 净值成交 → {} 份额确认（届时自动入账）".format(
-                                   submit_at[:10], V, C)})
+            if not app._busy.acquire(blocking=False):
+                return self._err("系统忙，请稍候", 409)
+            try:
+                oid = body.get("id")
+                o = app.ledger.order_by_id(oid)
+                if not o or o["status"] != "pending":
+                    return self._err("订单不存在或不可确认", 404)
+                submit_at = str(body.get("submit_at") or util.now_iso())
+                updated = app.ledger.confirm_order(oid, submit_at)
+                # 计算给用户的 T+1 时间线
+                V = util.nav_value_date(submit_at)
+                C = util.add_trading_days(V, 1)
+                app._invalidate()
+                return self._json({"ok": True, "order": updated,
+                                   "submit_at": submit_at,
+                                   "nav_value_date": V, "confirm_date": C,
+                                   "message": "已确认：{} 提交 → {} 净值成交 → {} 份额确认（届时自动入账）".format(
+                                       submit_at[:10], V, C)})
+            finally:
+                app._busy.release()
         elif path == "/api/orders/skip":
-            oid = body.get("id")
-            o = app.ledger.order_by_id(oid)
-            if not o or o["status"] not in ("pending", "submitted"):
-                return self._err("订单不存在或当前状态不可跳过/撤销", 404)
-            app.ledger.skip_order(oid, "用户手动跳过/撤销")
-            app._invalidate()
-            return self._json({"ok": True,
-                               "message": "已跳过该指令" if o["status"] == "pending"
-                               else "已撤销该提交（如需已发生的真实成交，请以平台为准）"})
+            if not app._busy.acquire(blocking=False):
+                return self._err("系统忙，请稍候", 409)
+            try:
+                oid = body.get("id")
+                o = app.ledger.order_by_id(oid)
+                if not o or o["status"] not in ("pending", "submitted"):
+                    return self._err("订单不存在或当前状态不可跳过/撤销", 404)
+                app.ledger.skip_order(oid, "用户手动跳过/撤销")
+                app._invalidate()
+                return self._json({"ok": True,
+                                   "message": "已跳过该指令" if o["status"] == "pending"
+                                   else "已撤销该提交（如需已发生的真实成交，请以平台为准）"})
+            finally:
+                app._busy.release()
         elif path == "/api/orders/fill":
             if not app._busy.acquire(blocking=False):
                 return self._err("系统忙", 409)
@@ -981,24 +996,34 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/config/set":
             if app.demo:
                 return self._err("演示库只读，不写配置", 403)
-            from . import configedit
-            res = configedit.apply_changes(
-                changes=body.get("set") or {},
-                resets=body.get("reset") or [],
-                confirm_sensitive=bool(body.get("confirm_sensitive")))
-            if res.get("ok"):
-                app._invalidate()          # 参数变了 → 清掉所有快照缓存
-            return self._json(dict(res, backups=[
-                b["name"] for b in configedit.list_backups()][:10]))
+            if not app._busy.acquire(blocking=False):
+                return self._err("系统忙，请稍候", 409)
+            try:
+                from . import configedit
+                res = configedit.apply_changes(
+                    changes=body.get("set") or {},
+                    resets=body.get("reset") or [],
+                    confirm_sensitive=bool(body.get("confirm_sensitive")))
+                if res.get("ok"):
+                    app._invalidate()          # 参数变了 → 清掉所有快照缓存
+                return self._json(dict(res, backups=[
+                    b["name"] for b in configedit.list_backups()][:10]))
+            finally:
+                app._busy.release()
         elif path == "/api/config/rollback":
             if app.demo:
                 return self._err("演示库只读，不写配置", 403)
-            from . import configedit
-            res = configedit.rollback(str(body.get("name") or "") or None)
-            if res.get("ok"):
-                app._invalidate()
-            return self._json(dict(res, backups=[
-                b["name"] for b in configedit.list_backups()][:10]))
+            if not app._busy.acquire(blocking=False):
+                return self._err("系统忙，请稍候", 409)
+            try:
+                from . import configedit
+                res = configedit.rollback(str(body.get("name") or "") or None)
+                if res.get("ok"):
+                    app._invalidate()
+                return self._json(dict(res, backups=[
+                    b["name"] for b in configedit.list_backups()][:10]))
+            finally:
+                app._busy.release()
         elif path == "/api/news/direction":
             # (已停用：方向判断由 AI 自动记录，不再要求用户输入)
             return self._err("方向判断已由 AI 自动记录，无需手动保存", 400)

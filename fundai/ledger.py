@@ -486,6 +486,12 @@ class Ledger:
         return self.conn.execute(
             "SELECT 1 FROM snapshots WHERE date=?", (date_s,)).fetchone() is not None
 
+    def delete_snapshots_before(self, date_s):
+        with self.lock:
+            with self.conn:
+                self.conn.execute(
+                    "DELETE FROM snapshots WHERE date < ?", (str(date_s)[:10],))
+
     # ---------------- 重置 ----------------
     def reset(self, initial_cash=0.0):
         with self.lock:

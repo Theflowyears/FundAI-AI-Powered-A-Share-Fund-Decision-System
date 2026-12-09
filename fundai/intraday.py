@@ -137,6 +137,13 @@ def run_midday(cfg=None, force=False, date_s=None):
     """
     cfg = cfg or settings.load_config()
     scr = screening.ScreeningStore()
+    try:
+        return _run_midday_impl(scr, cfg, force=force, date_s=date_s)
+    finally:
+        scr.close()
+
+
+def _run_midday_impl(scr, cfg, force=False, date_s=None):
     if date_s and str(date_s)[:10] != util.today_str():
         return {"ok": False,
                 "message": "午间诊断只能取实时行情，无法回补历史日期（{}）".format(
@@ -215,23 +222,26 @@ def settle(date_s=None, cfg=None):
     from . import calib
     cfg = cfg or settings.load_config()
     scr = screening.ScreeningStore()
-    d = str(date_s or util.today_str())[:10]
-    row = scr.intraday_get(d)
-    if not row or not row.get("mid_price"):
-        return {"ok": False, "message": "当日无午间记录"}
-    closes, dates = calib.load_closes(cfg=cfg, refresh=True)
-    close = closes.get(d)
-    if not close:
-        return {"ok": False, "message": "还没有 {} 收盘价".format(d)}
-    pm = close / float(row["mid_price"]) - 1.0
-    view = row.get("dir_view") or "neutral"
-    if abs(pm) <= 0.003:
-        hit = 1 if view == "neutral" else 0
-    else:
-        hit = 1 if ((view == "bull" and pm > 0) or (view == "bear" and pm < 0)) else 0
-    scr.intraday_settle(d, close, pm, hit)
-    return {"ok": True, "date": d, "close": close, "pm_chg": round(pm, 6),
-            "hit": bool(hit), "view": view}
+    try:
+        d = str(date_s or util.today_str())[:10]
+        row = scr.intraday_get(d)
+        if not row or not row.get("mid_price"):
+            return {"ok": False, "message": "当日无午间记录"}
+        closes, dates = calib.load_closes(cfg=cfg, refresh=True)
+        close = closes.get(d)
+        if not close:
+            return {"ok": False, "message": "还没有 {} 收盘价".format(d)}
+        pm = close / float(row["mid_price"]) - 1.0
+        view = row.get("dir_view") or "neutral"
+        if abs(pm) <= 0.003:
+            hit = 1 if view == "neutral" else 0
+        else:
+            hit = 1 if ((view == "bull" and pm > 0) or (view == "bear" and pm < 0)) else 0
+        scr.intraday_settle(d, close, pm, hit)
+        return {"ok": True, "date": d, "close": close, "pm_chg": round(pm, 6),
+                "hit": bool(hit), "view": view}
+    finally:
+        scr.close()
 
 
 def stats(limit=60):

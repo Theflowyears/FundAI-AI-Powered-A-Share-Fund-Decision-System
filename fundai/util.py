@@ -4,6 +4,7 @@ import json
 import os
 import re
 import socket
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -314,7 +315,8 @@ def write_json_atomic(path, obj, indent=2, tries=4):
     返回 True=已落盘。
     """
     p = Path(path)
-    tmp = p.with_suffix(p.suffix + ".tmp")
+    tmp = p.with_name("{}.{}.{}.tmp".format(p.name, os.getpid(),
+                                            threading.get_ident()))
     try:
         p.parent.mkdir(parents=True, exist_ok=True)
         tmp.write_text(json.dumps(obj, ensure_ascii=False, indent=indent),
@@ -328,7 +330,11 @@ def write_json_atomic(path, obj, indent=2, tries=4):
         except OSError:
             time.sleep(0.15 * (i + 1))
         except Exception:
-            return False
+            break
+    try:
+        tmp.unlink(missing_ok=True)
+    except Exception:
+        pass
     return False
 
 
@@ -367,7 +373,8 @@ def load_json(path, default=None, use_cache_db=True):
 def save_json(path, obj):
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_suffix(p.suffix + ".tmp")
+    tmp = p.with_name("{}.{}.{}.tmp".format(p.name, os.getpid(),
+                                            threading.get_ident()))
     tmp.write_text(json.dumps(obj, ensure_ascii=False, indent=1), "utf-8")
     # 多进程/多线程并发写同一缓存时，os.replace 可能被占用；短重试后仍失败再抛
     last = None
@@ -378,4 +385,8 @@ def save_json(path, obj):
         except OSError as e:
             last = e
             time.sleep(0.15 * (i + 1))
+    try:
+        tmp.unlink(missing_ok=True)
+    except Exception:
+        pass
     raise last

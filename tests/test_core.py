@@ -877,6 +877,47 @@ class ScoreCalcTest(unittest.TestCase):
         self.assertEqual(hum["counts"], {"big_bull": 1})
         scr.close()
 
+    def test_backfill_snapshots_no_phantom_shares(self):
+        """d 日之后才买入并卖出的周期，不得在 d 日回填出幽灵持仓。"""
+        from fundai.engine import Engine
+        from fundai.ledger import Ledger
+        cfg = settings.load_config()
+        led = Ledger(":memory:", initial_cash=1000.0)
+        led.set_account_meta({"start_date": "2026-08-01",
+                              "end_date": "2026-12-31",
+                              "initial_cash": 1000.0,
+                              "target_multiple": 1.2})
+        class FakeMarket:
+            def index_history(self):
+                return [("2026-08-03", 3500.0, 1.0),
+                        ("2026-08-04", 3510.0, 1.0),
+                        ("2026-08-05", 3520.0, 1.0)]
+            def fund_history(self, code):
+                return [("2026-08-03", 1.0), ("2026-08-04", 1.0),
+                        ("2026-08-05", 1.0)]
+        eng = Engine(cfg, led, market=FakeMarket(), demo=True)
+        # 在 08-04 买入，08-05 全额卖出（全部发生在 08-03 之后）
+        led.exec_buy("005918", "2026-08-04", 500.0, 1.0, 0.0)
+        led.exec_sell("005918", "2026-08-05", 500.0, 1.0, lambda _d: 0.0)
+        n = eng.backfill_snapshots(days=7)
+        self.assertGreaterEqual(n, 1)
+        snaps = {s["date"]: s for s in led.get_snapshots()}
+        self.assertIn("2026-08-03", snaps)
+        self.assertAlmostEqual(snaps["2026-08-03"]["mv_eq"], 0.0, places=2)
+        self.assertAlmostEqual(snaps["2026-08-03"]["total"], 1000.0, places=2)
+        eng.close()
+        led.close()
+
+    def test_configedit_path_traversal_and_write_fail(self):
+        from unittest import mock
+        from fundai import configedit
+        r = configedit.rollback("../secret.json")
+        self.assertFalse(r["ok"])
+        self.assertTrue(any("非法" in e for e in r["errors"]))
+        with mock.patch("fundai.util.write_json_atomic", return_value=False):
+            r2 = configedit.apply_changes(changes={"strategy.top_n": 3})
+            self.assertFalse(r2["ok"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

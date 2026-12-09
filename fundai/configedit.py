@@ -250,10 +250,14 @@ def apply_changes(changes=None, resets=(), confirm_sensitive=False, path=None):
     # 3) 备份 + 原子写
     backup = _make_backup(path)
     try:
-        util.write_json_atomic(path, candidate)
+        ok = util.write_json_atomic(path, candidate)
     except Exception as e:
         return {"ok": False, "errors": ["写入失败：{}".format(e)], "applied": {},
                 "restart_required": [], "warnings": warnings,
+                "backup": backup}
+    if not ok:
+        return {"ok": False, "errors": ["写入配置文件失败（可能被占用或无写权限）"],
+                "applied": {}, "restart_required": [], "warnings": warnings,
                 "backup": backup}
     for key, val in planned:
         applied[key] = {"old": _get(raw_cfg, key), "new": val}
@@ -281,10 +285,18 @@ def apply_changes(changes=None, resets=(), confirm_sensitive=False, path=None):
 def rollback(backup_name=None, path=None):
     """用最近（或指定）的备份覆盖回 config.json。"""
     path = str(path or settings.CONFIG_PATH)
-    files = sorted(backup_dir().glob("config_*.json"))
+    bdir = backup_dir().resolve()
+    files = sorted(bdir.glob("config_*.json"))
     if not files:
         return {"ok": False, "errors": ["没有可用备份"]}
-    src = backup_dir() / backup_name if backup_name else files[-1]
+    if backup_name:
+        if any(x in backup_name for x in ("/", "\\", "..")):
+            return {"ok": False, "errors": ["非法备份文件名：{}".format(backup_name)]}
+        src = (bdir / backup_name).resolve()
+        if src.parent != bdir:
+            return {"ok": False, "errors": ["非法备份路径：{}".format(backup_name)]}
+    else:
+        src = files[-1]
     if not src.exists():
         return {"ok": False, "errors": ["备份不存在：{}".format(src.name)]}
     try:
@@ -293,7 +305,8 @@ def rollback(backup_name=None, path=None):
     except Exception as e:
         return {"ok": False, "errors": ["备份内容不可用：{}".format(e)]}
     _make_backup(path)
-    util.write_json_atomic(path, data)
+    if not util.write_json_atomic(path, data):
+        return {"ok": False, "errors": ["写入配置文件失败（可能被占用或无写权限）"]}
     if str(path) == str(settings.CONFIG_PATH):      # 同上：只刷新生效中的那份
         settings.reload_config(path)
     return {"ok": True, "restored_from": src.name}

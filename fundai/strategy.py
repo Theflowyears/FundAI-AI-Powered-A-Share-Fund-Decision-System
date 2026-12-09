@@ -597,7 +597,7 @@ def plan(cfg, ctx):
                     leftover, min_hold))
         msgs.append("风控触发：今日只防守不进攻（不加仓、不换基），进入 {} 个交易日防御冷却；"
                     "冷却期内仅当评分 >{} 或再触发单只止损/止盈时才允许直接调仓。".format(
-                        int(rk.get("rearm_days", 7)), rearm_bull))
+                        rearm_days, rearm_bull))
         return _result(orders, msgs, score, w_now, w_target, None, None,
                        True, False, risk_kind, risk_armed=risk_armed_after)
 

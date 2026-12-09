@@ -98,6 +98,14 @@ class Engine:
         self._pool_override = None   # 临时强制用 config 池（演示回放等）
         self.screen = None           # 消息人工筛选库（惰性创建）
 
+    def close(self):
+        if self.screen is not None:
+            try:
+                self.screen.close()
+            except Exception:
+                pass
+            self.screen = None
+
     # ---------------- 账户元信息 ----------------
     def ensure_account(self):
         """对齐账户元信息：**本金来自账本（真实投入），目标永远由「本金 × 倍数」推导**。
@@ -1157,11 +1165,11 @@ class Engine:
                 max(0.0, 1.0 - w_news_eff - (w_micro_eff if micro_sc is not None else 0.0)),
                 w_news_eff, (w_micro_eff if micro_sc is not None else 0.0),
                 w_note))
-        # —— 合成口径明细（与 combine_score 完全一致：有效权重 + 限幅后分数）——
+        # —— 合成口径明细（与 combine_score 完全一致：动态有效权重 + 限幅后分数）——
         cap_n = float(st_cfg.get("news_score_cap", 25) or 0)
         cap_m = float(st_cfg.get("micro_score_cap", 30) or 0)
-        w_n = float(st_cfg.get("news_weight", 0.35) or 0)
-        w_m = util.clamp(float(st_cfg.get("micro_weight", 0.15) or 0), 0.0, 0.30)
+        w_n = float(w_news_eff)
+        w_m = util.clamp(float(w_micro_eff or 0), 0.0, 0.30)
         n_eff = None if news_sc is None else (
             util.clamp(float(news_sc), -cap_n, cap_n) if cap_n > 0
             else float(news_sc))
@@ -1170,7 +1178,7 @@ class Engine:
             else float(micro_sc))
         w_n_eff = w_n if n_eff is not None else 0.0
         w_m_eff = w_m if m_eff is not None else 0.0
-        w_q_eff = 1.0 - w_n_eff - w_m_eff
+        w_q_eff = max(0.0, 1.0 - w_n_eff - w_m_eff)
         segs = ["量化 {:+.0f}×{:.0f}%".format(tech, w_q_eff * 100)]
         if n_eff is not None:
             segs.append("消息面[{}] {:+.0f}{}×{:.0f}%".format(
@@ -1271,12 +1279,12 @@ class Engine:
         bull_n = sum(1 for s in sigs if s.get("impact", 0) > 0)
         bear_n = sum(1 for s in sigs if s.get("impact", 0) < 0)
         news_dir = "利多" if (news_sc or 0) > 0 else ("利空" if (news_sc or 0) < 0 else "中性")
-        micro_txt = ("，情绪微观（{:+d}）".format(micro_sc)
+        micro_txt = ("，情绪微观（{:+.0f}）".format(float(micro_sc))
                      if micro_sc is not None else "")
-        msgs_all.append("多信号共识度 {:.0%}：技术面 {}/{} 票看多、{}/{} 票看空，消息面{}（{:+d}）{}。"
+        msgs_all.append("多信号共识度 {:.0%}：技术面 {}/{} 票看多、{}/{} 票看空，消息面{}（{:+.0f}）{}。"
                         "共识越高越顺势，分歧大则少追涨杀跌。".format(
                             ctx["confidence"], bull_n, len(sigs), bear_n, len(sigs),
-                            news_dir, news_sc or 0, micro_txt))
+                            news_dir, float(news_sc or 0), micro_txt))
         if smooth != raw_score:
             msgs_all.append("评分平滑：原始 {:+.0f} → 平滑 {:+.0f}（仅用于仓位控制，降低换手）".format(
                 raw_score, smooth))
@@ -2519,9 +2527,7 @@ class Engine:
         start = meta.get("start_date")
         today = util.today_str()
         if start:
-            with self.ledger.conn:
-                self.ledger.conn.execute(
-                    "DELETE FROM snapshots WHERE date < ?", (start[:10],))
+            self.ledger.delete_snapshots_before(start[:10])
         try:
             idx = self.market.index_history() or []
         except DataError:
@@ -2542,13 +2548,15 @@ class Engine:
             cash = base + sum(f[4] for f in flows if f[2] <= d)
             fees_d = sum(f[5] for f in flows if f[2] <= d)
             hold = {}
-            for code, bd, sh in lots:
-                if bd <= d:
-                    hold[code] = hold.get(code, 0.0) + float(sh)
+            for code, _bd, sh in lots:
+                hold[code] = hold.get(code, 0.0) + float(sh)
             for code, act, fd, sh in (
                     (f[0], f[1], f[2], f[3]) for f in flows):
-                if act == "sell" and fd > d:
-                    hold[code] = hold.get(code, 0.0) + float(sh)
+                if fd > d:
+                    if act == "sell":
+                        hold[code] = hold.get(code, 0.0) + float(sh)
+                    elif act == "buy":
+                        hold[code] = hold.get(code, 0.0) - float(sh)
             ok = True
             mv_eq = mv_bond = 0.0
             for code in sorted(hold):
